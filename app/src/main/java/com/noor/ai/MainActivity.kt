@@ -1,13 +1,13 @@
 package com.noor.ai
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
@@ -15,16 +15,11 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,16 +30,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -60,123 +58,212 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var pendingStartupGreeting = true
-    private var isNoorActive by mutableStateOf(false)
-    private var savedUserName by mutableStateOf("")
-    private var nameInputText by mutableStateOf("")
-    private var statusText by mutableStateOf("")
-    private var selectedLangTag by mutableStateOf("ur-PK")
+
     private var lastVolumeUpTime = 0L
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastVolumeDownTime = 0L
+    private val doubleTapWindowMs = 650L
 
-    private val voiceLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == RESULT_OK) {
-            val spoken = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-                ?.trim()
-                .orEmpty()
-            if (spoken.isNotEmpty()) {
-                handleDirectCommand(spoken)
-            }
-        }
-    }
+    private var savedNameState = mutableStateOf("")
+    private var isActiveState = mutableStateOf(true)
+    private var statusTextState = mutableStateOf("Taiyar hoon. Bolen ya Volume + do dafa dabayein.")
+    private var lastReplyState = mutableStateOf("")
 
-    @Suppress("DEPRECATION")
-    private val cameraPreviewLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == RESULT_OK) {
-            val bitmap = result.data?.extras?.get("data") as? Bitmap
-            val activeName = currentUserLabel()
-            if (bitmap != null) {
-                statusText = "$activeName, camera se scan aur read ho raha hai..."
-                CameraVisionReader.readTextFromBitmap(this, bitmap) { readText ->
-                    statusText = readText
-                    speakNatural(readText)
+    private val voiceInputLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                val spoken = matches?.firstOrNull().orEmpty().trim()
+                if (spoken.isNotEmpty()) {
+                    handleVoiceCommand(spoken)
                 }
-            } else {
-                val msg = "$activeName, photo saaf nahi aayi, dobara camera ke aage pakrein."
-                statusText = msg
-                speakNatural(msg)
             }
         }
-    }
+
+    private val cameraPreviewLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                @Suppress("DEPRECATION")
+                val bitmap = result.data?.extras?.get("data") as? Bitmap
+                if (bitmap != null) {
+                    statusTextState.value = "Tasveer ka text parh rahi hoon..."
+                    CameraVisionReader.readTextFromBitmap(this, bitmap) { extractedText ->
+                        lastReplyState.value = extractedText
+                        statusTextState.value = "Text parh kar suna rahi hoon"
+                        speakOut(extractedText)
+                    }
+                } else {
+                    openCameraApp()
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        savedUserName = prefs.getString(keyPermanentName, "").orEmpty().trim()
-        statusText = if (savedUserName.isNotEmpty()) {
-            "$savedUserName, main aapke saath hoon."
-        } else {
-            "Shuru karne se pehle apna naam darj karein (yeh naam permanent save hoga)."
-        }
-
         tts = TextToSpeech(this, this)
-        ensureFloatingOrbRunning()
+
+        val existingName = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            .getString(keyPermanentName, "")
+            .orEmpty()
+            .trim()
+        savedNameState.value = existingName
+
+        ensureOverlayPermissionAndStartOrb()
 
         setContent {
-            NoorOrbScreen(
-                isActive = isNoorActive,
-                savedName = savedUserName,
-                nameInput = nameInputText,
-                onNameInputChange = { nameInputText = it },
-                onSavePermanentName = { savePermanentName() },
-                statusMessage = statusText,
-                onActivateClick = {
-                    ensureFloatingOrbRunning()
-                    activateNoorWithVolumePlus()
-                }
-            )
-        }
-
-        val incomingMode = intent?.getStringExtra("noor_mode").orEmpty()
-        if (incomingMode.isNotEmpty()) {
-            pendingStartupGreeting = false
-            mainHandler.postDelayed({
-                runRequestedMode(incomingMode)
-            }, 600L)
-        }
-    }
-
-    private fun currentUserLabel(): String {
-        return if (savedUserName.isNotEmpty()) savedUserName else "Aap"
-    }
-
-    private fun savePermanentName() {
-        val cleanName = nameInputText.trim()
-        if (cleanName.isEmpty()) {
-            val warn = "Pehle apna naam likhein."
-            statusText = warn
-            speakNatural(warn)
-            return
-        }
-        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        prefs.edit().putString(keyPermanentName, cleanName).apply()
-        savedUserName = cleanName
-        nameInputText = ""
-        isNoorActive = true
-        val msg = "$cleanName, aapka naam permanent save ho gaya hai. Main aapke saath hoon, bolen kya karna hai?"
-        statusText = msg
-        speakNatural(msg)
-    }
-
-    private fun ensureFloatingOrbRunning() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            val activeName = currentUserLabel()
-            statusText = "$activeName, floating gol Orb ke liye overlay permission on karein."
-            try {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color(0xFF050D1A)
+            ) {
+                NoorAiScreen(
+                    savedName = savedNameState.value,
+                    isActive = isActiveState.value,
+                    statusText = statusTextState.value,
+                    lastReply = lastReplyState.value,
+                    onSavePermanentName = { entered ->
+                        val clean = entered.trim()
+                        if (clean.isNotEmpty() && savedNameState.value.isEmpty()) {
+                            getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+                                .edit()
+                                .putString(keyPermanentName, clean)
+                                .apply()
+                            savedNameState.value = clean
+                            isActiveState.value = true
+                            val msg = "$clean, aapka naam mehfooz ho gaya hai. Main aapke saath hoon."
+                            lastReplyState.value = msg
+                            statusTextState.value = "Active — Volume + (2x) ON | Volume - (2x) OFF"
+                            speakOut(msg)
+                        }
+                    },
+                    onActivateSpeak = { activateNoorWithVoice() },
+                    onDeactivateMute = { deactivateNoorWithVoice() },
+                    onOpenCamera = { openCameraApp() },
+                    onOpenLocation = { openLocationMaps() }
                 )
-                startActivity(intent)
-            } catch (_: Exception) {
             }
-            return
+        }
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            val langResult = tts?.setLanguage(Locale("ur", "PK"))
+            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts?.language = Locale.US
+            }
+            ttsReady = true
+        }
+    }
+
+    private fun activeName(): String {
+        val n = savedNameState.value.trim()
+        return if (n.isNotEmpty()) n else "Aap"
+    }
+
+    private fun activateNoorWithVoice() {
+        val name = activeName()
+        isActiveState.value = true
+        statusTextState.value = "Active — Sun rahi hoon..."
+        val greeting = "$name, main aapke saath hoon. Batayein kya karoon?"
+        lastReplyState.value = greeting
+        speakOut(greeting)
+        startSpeechRecognition()
+    }
+
+    private fun deactivateNoorWithVoice() {
+        isActiveState.value = false
+        tts?.stop()
+        val offMsg = "${activeName()}, NOOR AI abhi band kar di gayi hai."
+        statusTextState.value = "OFF — Dobara ON ke liye Volume + ko 2 dafa dabayein."
+        lastReplyState.value = offMsg
+        speakOut(offMsg)
+    }
+
+    private fun startSpeechRecognition() {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ur-PK")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "${activeName()}, bolein kya karna hai...")
+            }
+            voiceInputLauncher.launch(intent)
+        } catch (_: Exception) {
+            statusTextState.value = "Voice input shuru nahi ho saka."
+        }
+    }
+
+    private fun handleVoiceCommand(command: String) {
+        val lower = command.lowercase(Locale.ROOT)
+        val name = activeName()
+
+        when {
+            lower.contains("band") || lower.contains("off") || lower.contains("khamosh") || lower.contains("stop") -> {
+                deactivateNoorWithVoice()
+            }
+            lower.contains("ja raha") || lower.contains("ja rahi") || lower.contains("raasta") ||
+                lower.contains("camera") || lower.contains("parchi") || lower.contains("dawai") ||
+                lower.contains("quran") || lower.contains("kaghaz") || lower.contains("dekho") -> {
+                val msg = "$name, camera on kar rahi hoon."
+                lastReplyState.value = msg
+                statusTextState.value = "Camera khul raha hai..."
+                speakOut(msg)
+                openCameraApp()
+            }
+            lower.contains("location") || lower.contains("jagah") || lower.contains("map") || lower.contains("kidhar") -> {
+                val msg = "$name, location aur map khol rahi hoon."
+                lastReplyState.value = msg
+                statusTextState.value = "Map khul raha hai..."
+                speakOut(msg)
+                openLocationMaps()
+            }
+            else -> {
+                val reply = "$name, aapne kaha: $command. Main is par kaam kar rahi hoon."
+                lastReplyState.value = reply
+                statusTextState.value = "Command suna gaya"
+                speakOut(reply)
+            }
+        }
+    }
+
+    private fun openCameraApp() {
+        try {
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+            cameraPreviewLauncher.launch(intent)
+        } catch (_: Exception) {
+            statusTextState.value = "Camera kholne mein masla aaya."
+        }
+    }
+
+    private fun openLocationMaps() {
+        try {
+            val uri = Uri.parse("geo:0,0?q=current+location")
+            val intent = Intent(Intent.ACTION_VIEW, uri)
+            startActivity(intent)
+        } catch (_: Exception) {
+            statusTextState.value = "Map kholne mein masla aaya."
+        }
+    }
+
+    private fun speakOut(text: String) {
+        if (ttsReady) {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "noor_tts_id")
+        }
+    }
+
+    private fun ensureOverlayPermissionAndStartOrb() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (!Settings.canDrawOverlays(this)) {
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                } catch (_: Exception) {
+                }
+                return
+            }
         }
         try {
             startService(Intent(this, FloatingOrbService::class.java))
@@ -184,185 +271,34 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            ttsReady = true
-            applyLanguage(selectedLangTag)
-            if (pendingStartupGreeting) {
-                pendingStartupGreeting = false
-                isNoorActive = true
-                val greeting = if (savedUserName.isNotEmpty()) {
-                    "$savedUserName, main aapke saath hoon. Kya aap Quran Pak parhna chahte hain, dawai ki parchi dekhni hai, ya raaste mein ja rahe hain?"
-                } else {
-                    "NOOR AI mein khushamdeed. Shuru karne se pehle apna naam darj karein taake woh permanent save ho jaye."
-                }
-                statusText = greeting
-                speakNatural(greeting)
-            }
-        }
-    }
-
-    private fun applyLanguage(tag: String) {
-        selectedLangTag = tag
-        val locale = when (tag) {
-            "en-US" -> Locale.US
-            "ps-AF" -> Locale("ps", "AF")
-            else -> Locale("ur", "PK")
-        }
-        val res = tts?.setLanguage(locale)
-        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts?.language = Locale.US
-        }
-    }
-
-    private fun speakNatural(text: String) {
-        if (ttsReady) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "noor_speech")
-        }
-    }
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
             val now = System.currentTimeMillis()
-            if (now - lastVolumeUpTime <= 700L) {
-                lastVolumeUpTime = 0L
-                ensureFloatingOrbRunning()
-                activateNoorWithVolumePlus()
-                return true
-            } else {
-                lastVolumeUpTime = now
-            }
-        }
-        return super.onKeyDown(keyCode, event)
-    }
-
-    private fun activateNoorWithVolumePlus() {
-        val activeName = currentUserLabel()
-        isNoorActive = true
-        val msg = "$activeName, main aapke saath hoon. Bolen kya karna hai."
-        statusText = msg
-        speakNatural(msg)
-        mainHandler.postDelayed({
-            launchVoiceListener()
-        }, 1000L)
-    }
-
-    private fun launchVoiceListener() {
-        val activeName = currentUserLabel()
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, selectedLangTag)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "$activeName, NOOR AI sun rahi hai...")
-        }
-        try {
-            voiceLauncher.launch(intent)
-        } catch (_: Exception) {
-            statusText = "Voice input shuru nahi ho saka"
-        }
-    }
-
-    private fun handleDirectCommand(command: String) {
-        val lower = command.lowercase(Locale.ROOT)
-        val activeName = currentUserLabel()
-        statusText = command
-
-        when {
-            lower.contains("english") -> {
-                applyLanguage("en-US")
-                speakNatural("$activeName, I am with you. Speaking in English now.")
-            }
-            lower.contains("pashto") || lower.contains("pushto") -> {
-                applyLanguage("ps-AF")
-                speakNatural("$activeName, za sta sara yam. Os pa Pashto khabare kawam.")
-            }
-            lower.contains("urdu") -> {
-                applyLanguage("ur-PK")
-                speakNatural("$activeName, main aapke saath hoon. Ab Urdu mein baat kar rahi hoon.")
-            }
-            lower.contains("quran") -> {
-                runRequestedMode("quran")
-            }
-            lower.contains("parchi") || lower.contains("dawai") || lower.contains("medicine") -> {
-                runRequestedMode("medicine")
-            }
-            lower.contains("rasta") || lower.contains("raasta") || lower.contains("location") || lower.contains("jagah") || lower.contains("map") -> {
-                runRequestedMode("route")
-            }
-            lower.contains("kaghaz") || lower.contains("parho") || lower.contains("read") || lower.contains("camera") -> {
-                runRequestedMode("camera")
-            }
-            lower.contains("whatsapp") -> {
-                val reply = "$activeName, main aapke saath hoon. WhatsApp khol rahi hoon."
-                statusText = reply
-                speakNatural(reply)
-                mainHandler.postDelayed({ openAppPackage("com.whatsapp") }, 1000L)
-            }
-            else -> {
-                val reply = "$activeName, main aapke saath hoon. Aapne kaha: $command."
-                statusText = reply
-                speakNatural(reply)
-            }
-        }
-    }
-
-    private fun runRequestedMode(mode: String) {
-        val activeName = currentUserLabel()
-        isNoorActive = true
-        when (mode) {
-            "quran" -> {
-                val reply = "$activeName, main aapke saath hoon. NOOR AI on ho gayi hai, camera ke aage Quran Pak pakrein."
-                statusText = reply
-                speakNatural(reply)
-                mainHandler.postDelayed({ openCameraForReading() }, 1500L)
-            }
-            "medicine" -> {
-                val reply = "$activeName, main aapke saath hoon. NOOR AI on ho gayi hai, dawai ki parchi ya bottle camera ke aage pakrein."
-                statusText = reply
-                speakNatural(reply)
-                mainHandler.postDelayed({ openCameraForReading() }, 1500L)
-            }
-            "route" -> {
-                val reply = "$activeName, main aapke saath hoon. NOOR AI on ho gayi hai, aapke raaste aur jagah ki location khol rahi hoon."
-                statusText = reply
-                speakNatural(reply)
-                mainHandler.postDelayed({
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=current+location")))
-                    } catch (_: Exception) {
-                        speakNatural("$activeName, map nahi khul saka.")
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    if (now - lastVolumeUpTime <= doubleTapWindowMs) {
+                        lastVolumeUpTime = 0L
+                        activateNoorWithVoice()
+                    } else {
+                        lastVolumeUpTime = now
                     }
-                }, 1500L)
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (now - lastVolumeDownTime <= doubleTapWindowMs) {
+                        lastVolumeDownTime = 0L
+                        deactivateNoorWithVoice()
+                    } else {
+                        lastVolumeDownTime = now
+                    }
+                    return true
+                }
             }
-            else -> {
-                val reply = "$activeName, main aapke saath hoon. NOOR AI on ho gayi hai, camera ke aage text pakrein."
-                statusText = reply
-                speakNatural(reply)
-                mainHandler.postDelayed({ openCameraForReading() }, 1500L)
-            }
         }
-    }
-
-    private fun openCameraForReading() {
-        val activeName = currentUserLabel()
-        try {
-            cameraPreviewLauncher.launch(Intent("android.media.action.IMAGE_CAPTURE"))
-        } catch (_: Exception) {
-            speakNatural("$activeName, camera kholne mein masla aaya.")
-        }
-    }
-
-    private fun openAppPackage(packageName: String) {
-        val activeName = currentUserLabel()
-        val intent = packageManager.getLaunchIntentForPackage(packageName)
-        if (intent != null) {
-            startActivity(intent)
-        } else {
-            speakNatural("$activeName, yeh application is phone mein nahi mili.")
-        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacksAndMessages(null)
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
@@ -370,153 +306,155 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 }
 
 @Composable
-fun NoorOrbScreen(
-    isActive: Boolean,
+private fun NoorAiScreen(
     savedName: String,
-    nameInput: String,
-    onNameInputChange: (String) -> Unit,
-    onSavePermanentName: () -> Unit,
-    statusMessage: String,
-    onActivateClick: () -> Unit
+    isActive: Boolean,
+    statusText: String,
+    lastReply: String,
+    onSavePermanentName: (String) -> Unit,
+    onActivateSpeak: () -> Unit,
+    onDeactivateMute: () -> Unit,
+    onOpenCamera: () -> Unit,
+    onOpenLocation: () -> Unit
 ) {
-    val transition = rememberInfiniteTransition(label = "noor_orb_anim")
-    val orbScale by transition.animateFloat(
-        initialValue = if (isActive) 1.03f else 0.96f,
-        targetValue = if (isActive) 1.12f else 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (isActive) 850 else 1800,
-                easing = FastOutSlowInEasing
-            ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_scale"
-    )
+    var nameInput by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF050B14),
-                        Color(0xFF0A192F),
-                        Color(0xFF050B14)
-                    )
-                )
-            )
-            .padding(horizontal = 24.dp, vertical = 24.dp),
+            .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "NOOR AI",
-                color = Color(0xFF38BDF8),
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (savedName.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(4.dp))
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(116.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = if (isActive) {
+                                listOf(Color(0xFFE0F2FE), Color(0xFF38BDF8), Color(0xFF0369A1))
+                            } else {
+                                listOf(Color(0xFF475569), Color(0xFF1E293B), Color(0xFF0F172A))
+                            }
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = "User: $savedName",
-                    color = Color(0xFF7DD3FC),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
+                    text = "NOOR",
+                    color = Color(0xFF04101C),
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
-        }
 
-        Box(
-            modifier = Modifier
-                .size(150.dp)
-                .scale(orbScale)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = if (isActive) {
-                            listOf(
-                                Color(0xFFFFFFFF),
-                                Color(0xFF7DD3FC),
-                                Color(0xFF0EA5E9),
-                                Color(0xFF0369A1)
-                            )
-                        } else {
-                            listOf(
-                                Color(0xFFE0F2FE),
-                                Color(0xFF38BDF8),
-                                Color(0xFF0284C7),
-                                Color(0xFF0C4A6E)
-                            )
-                        }
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
+            Spacer(modifier = Modifier.height(14.dp))
+
             Text(
-                text = "NOOR",
-                color = Color(0xFF04101C),
-                fontSize = 22.sp,
-                fontWeight = FontWeight.ExtraBold
+                text = if (savedName.isNotEmpty()) "NOOR AI — $savedName" else "NOOR AI",
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold
             )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = statusText,
+                color = if (isActive) Color(0xFF7DD3FC) else Color(0xFFFCA5A5),
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center
+            )
+
+            if (savedName.isEmpty()) {
+                Spacer(modifier = Modifier.height(18.dp))
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    singleLine = true,
+                    label = { Text("Apna permanent naam likhein", color = Color(0xFFCBD5E1)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = { onSavePermanentName(nameInput) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                ) {
+                    Text("Naam Hamesha Ke Liye Mehfooz Karein", color = Color.White)
+                }
+            }
+
+            if (lastReply.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Surface(
+                    color = Color(0xFF0F1E33),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = lastReply,
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(14.dp),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
 
         Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = statusMessage,
-                color = Color(0xFFE2E8F0),
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            if (savedName.isEmpty()) {
-                Spacer(modifier = Modifier.height(14.dp))
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = onNameInputChange,
-                    singleLine = true,
-                    placeholder = { Text("Apna naam likhein", color = Color(0xFF94A3B8)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Button(
-                    onClick = onSavePermanentName,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0EA5E9)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
+                    onClick = onActivateSpeak,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
                 ) {
-                    Text(
-                        text = "NAAM SAVE KAREIN (PERMANENT)",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("Volume + (2x) ON", color = Color.White, fontSize = 13.sp)
                 }
-            } else {
-                Spacer(modifier = Modifier.height(18.dp))
-                Button(
-                    onClick = onActivateClick,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(62.dp)
+                OutlinedButton(
+                    onClick = onDeactivateMute,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text(
-                        text = "NOOR AI ON / TEST",
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("Volume - (2x) OFF", color = Color(0xFFFCA5A5), fontSize = 13.sp)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onOpenCamera,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0369A1))
+                ) {
+                    Text("Camera / OCR", color = Color.White, fontSize = 13.sp)
+                }
+                Button(
+                    onClick = onOpenLocation,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF075985))
+                ) {
+                    Text("Location / Map", color = Color.White, fontSize = 13.sp)
                 }
             }
         }
