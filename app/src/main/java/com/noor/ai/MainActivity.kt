@@ -71,10 +71,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val keyPermanentName = "permanent_user_name"
     private val keyGeminiApiKey = "gemini_api_key"
     private val raastaStartReply =
-        "Ji bilkul, bas main ne camera on kar diya hai, aap chalna shuru kar dein, agar aage kuch hua to main bataungi."
+        "Ji bilkul, bas main ne camera on kar diya hai, aap chalna shuru kar dein, agar aage kuch hua to main aapko aagah karoon gi."
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var pendingSpeech: String? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var sensorBridge: NoorSensorBridge? = null
@@ -95,7 +96,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             startPersistentService()
-            ensureOverlayPermissionAndStartOrb()
+            ensureOverlayPermissionAndStartOrb(moveToBackground = false)
         }
 
     private val cameraPreviewLauncher =
@@ -109,9 +110,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         val apiKey = savedGeminiKeyState.value
                         if (apiKey.isNotBlank()) {
                             val visionPrompt = if (ocrText.isNotBlank()) {
-                                "Camera mein yeh text dikha hai: '$ocrText'. Blind user ko aage ke raste aur cheezon ke baray mein saaf batayein."
+                                "Camera mein yeh text dikha hai: '$ocrText'. Blind user ko aage ke raste aur cheezon ke baray mein saaf aur aasan Urdu mein batayein."
                             } else {
-                                "Blind user aage chal raha hai. Camera view ke mutabiq raste aur aas-paas ki cheezon ka aasan jaiza dein."
+                                "Blind user aage chal raha hai. Camera view ke mutabiq raste aur aas-paas ki cheezon ka aasan Urdu mein jaiza dein."
                             }
                             NoorGeminiClient.askGemini(apiKey, visionPrompt, bitmap) { geminiAnswer ->
                                 runOnUiThread {
@@ -121,7 +122,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 }
                             }
                         } else {
-                            val spoken = if (ocrText.isNotBlank()) ocrText else "Aage koi naya text nahi mila, sambhal kar chalein."
+                            val spoken = if (ocrText.isNotBlank()) {
+                                ocrText
+                            } else {
+                                "Aage koi naya text nahi mila, aap aaram aur ehtiyat se chalte rahein."
+                            }
                             lastReplyState.value = spoken
                             statusTextState.value = "Text suna rahi hoon"
                             speakOut(spoken)
@@ -172,7 +177,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 .apply()
                             savedNameState.value = clean
                             isActiveState.value = true
-                            val msg = "$clean, aapka naam mehfooz ho gaya hai."
+                            val msg = "Ji $clean, aapka naam hamesha ke liye mehfooz ho gaya hai. Main aapke saath hoon."
                             lastReplyState.value = msg
                             statusTextState.value = "Active — Volume - (2x) dabane tak on rahegi"
                             speakOut(msg)
@@ -186,7 +191,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 .putString(keyGeminiApiKey, cleanKey)
                                 .apply()
                             savedGeminiKeyState.value = cleanKey
-                            val msg = "Gemini option mehfooz ho gaya hai. Ab aap gol button se kuch bhi pooch sakte hain."
+                            val msg = "Gemini option mehfooz ho gaya hai. Ab aap bol kar ya likh kar kuch bhi pooch sakte hain."
                             lastReplyState.value = msg
                             statusTextState.value = "Gemini Ready — Gol button ya Volume + (2x) dabayein"
                             speakOut(msg)
@@ -194,7 +199,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     },
                     onOrbTapListen = { forceRestartAndListen() },
                     onAskGeminiNow = { promptText -> askGeminiQuestion(promptText) },
-                    onVolumePlusActivate = { forceRestartAndListen() },
+                    onVolumePlusActivate = { activateLiveOrbAndHideActivity() },
                     onVolumeMinusDeactivate = { stopUntilVolumePlus() },
                     onOpenCamera = { openCameraForRaasta() },
                     onOpenLocation = { openLocationMaps() }
@@ -221,7 +226,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             permissionLauncher.launch(missing.toTypedArray())
         } else {
             startPersistentService()
-            ensureOverlayPermissionAndStartOrb()
+            ensureOverlayPermissionAndStartOrb(moveToBackground = false)
         }
     }
 
@@ -235,6 +240,47 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 startService(intent)
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun activateLiveOrbAndHideActivity() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            return
+        }
+        startPersistentService()
+        isActiveState.value = true
+        vibrateShort()
+        ensureOverlayPermissionAndStartOrb(moveToBackground = true)
+    }
+
+    private fun ensureOverlayPermissionAndStartOrb(moveToBackground: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } catch (_: Exception) {
+            }
+            return
+        }
+
+        val orbIntent = Intent(this, FloatingOrbService::class.java).apply {
+            action = FloatingOrbService.ACTION_VOL_UP_DOUBLE
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(orbIntent)
+            } else {
+                startService(orbIntent)
+            }
+            if (moveToBackground) {
+                moveTaskToBack(true)
+            }
+        } catch (_: Exception) {
+            statusTextState.value = "Live gol button shuru karne mein masla aaya"
         }
     }
 
@@ -322,8 +368,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             speechRecognizer = null
         } catch (_: Exception) {
         }
+        try {
+            val stopOrbIntent = Intent(this, FloatingOrbService::class.java).apply {
+                action = FloatingOrbService.ACTION_STOP_ORB
+            }
+            startService(stopOrbIntent)
+        } catch (_: Exception) {
+        }
         tts?.stop()
-        val msg = "NOOR band kar di gayi hai. Dobara shuru karne ke liye Volume plus do dafa dabayein."
+        val msg = "Theek hai, NOOR band kar di gayi hai. Dobara chalane ke liye Volume plus do dafa dabayein."
         lastReplyState.value = msg
         statusTextState.value = "OFF — Jab tak Volume + (2x) na dabayein band rahegi"
         speakOut(msg)
@@ -459,36 +512,40 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun speakOut(text: String) {
         if (ttsReady) {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "noor_main_tts")
+        } else {
+            pendingSpeech = text
         }
     }
 
-    private fun ensureOverlayPermissionAndStartOrb() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (!Settings.canDrawOverlays(this)) {
-                try {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    startActivity(intent)
-                } catch (_: Exception) {
-                }
-                return
+    private fun configureMainVoice() {
+        val engine = tts ?: return
+        val candidates = listOf(
+            Locale("ur", "PK"),
+            Locale("hi", "IN"),
+            Locale.US
+        )
+        for (loc in candidates) {
+            val status = engine.isLanguageAvailable(loc)
+            if (status == TextToSpeech.LANG_AVAILABLE ||
+                status == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
+                status == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
+            ) {
+                engine.language = loc
+                break
             }
         }
-        try {
-            startService(Intent(this, FloatingOrbService::class.java))
-        } catch (_: Exception) {
-        }
+        engine.setPitch(1.02f)
+        engine.setSpeechRate(0.88f)
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            val langResult = tts?.setLanguage(Locale("ur", "PK"))
-            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts?.language = Locale.US
-            }
+            configureMainVoice()
             ttsReady = true
+            pendingSpeech?.let {
+                pendingSpeech = null
+                speakOut(it)
+            }
         }
     }
 
@@ -499,7 +556,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 KeyEvent.KEYCODE_VOLUME_UP -> {
                     if (now - lastVolumeUpTime <= doubleTapWindowMs) {
                         lastVolumeUpTime = 0L
-                        forceRestartAndListen()
+                        activateLiveOrbAndHideActivity()
                     } else {
                         lastVolumeUpTime = now
                     }
