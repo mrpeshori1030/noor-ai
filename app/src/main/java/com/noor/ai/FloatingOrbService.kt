@@ -1,12 +1,15 @@
 package com.noor.ai
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
@@ -19,10 +22,14 @@ import kotlin.math.abs
 
 class FloatingOrbService : Service(), TextToSpeech.OnInitListener {
 
+    private val prefsName = "noor_ai_prefs"
+    private val keyPermanentName = "permanent_user_name"
+
     private var windowManager: WindowManager? = null
     private var orbView: View? = null
     private var tts: TextToSpeech? = null
     private var isSpeaking = false
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -30,6 +37,12 @@ class FloatingOrbService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         tts = TextToSpeech(this, this)
         showFloatingOrb()
+    }
+
+    private fun savedNameOrDefault(): String {
+        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val saved = prefs.getString(keyPermanentName, "").orEmpty().trim()
+        return if (saved.isNotEmpty()) saved else "Aap"
     }
 
     override fun onInit(status: Int) {
@@ -124,6 +137,7 @@ class FloatingOrbService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun onOrbTapped(orb: TextView) {
+        val activeName = savedNameOrDefault()
         isSpeaking = !isSpeaking
         orb.setBackgroundColor(Color.TRANSPARENT)
         orb.background = GradientDrawable().apply {
@@ -143,24 +157,23 @@ class FloatingOrbService : Service(), TextToSpeech.OnInitListener {
             }
         }
 
-        tts?.speak("NOOR AI on hai, bolen kya karna hai.", TextToSpeech.QUEUE_FLUSH, null, "orb_tap")
+        tts?.speak(
+            "$activeName, main aapke saath hoon. Bolen kya karna hai.",
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            "orb_tap"
+        )
 
-        val voiceIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "NOOR AI sun rahi hai...")
-        }
-        try {
-            startActivity(voiceIntent)
-        } catch (_: Exception) {
-            val openApp = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        mainHandler.postDelayed({
+            val openMain = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
-            startActivity(openApp)
-        }
+            startActivity(openMain)
+        }, 700L)
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         orbView?.let {
             try {
                 windowManager?.removeView(it)
