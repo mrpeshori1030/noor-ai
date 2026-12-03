@@ -1,6 +1,7 @@
 package com.noor.ai
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -67,6 +68,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 .orEmpty()
             if (spoken.isNotEmpty()) {
                 handleDirectCommand(spoken)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private val cameraPreviewLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val bitmap = result.data?.extras?.get("data") as? Bitmap
+            if (bitmap != null) {
+                statusText = "Camera Se Scan Aur Read Ho Raha Hai..."
+                CameraVisionReader.readTextFromBitmap(this, bitmap) { readText ->
+                    statusText = readText
+                    speakNatural(readText)
+                }
+            } else {
+                speakNatural("Photo clear nahi aayi, dobara camera se koshish karein.")
             }
         }
     }
@@ -183,16 +202,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 speakNatural("Ji bilkul, ab main Urdu mein baat kar rahi hoon.")
             }
             lower.contains("quran") -> {
-                speakNatural("NOOR AI shuru ho rahi hai, Quran Pak ke liye camera khol rahi hoon.")
-                openCameraDirect()
+                speakNatural("NOOR AI shuru ho rahi hai, Quran Pak parhne ke liye camera khol rahi hoon.")
+                openCameraForReading()
             }
             lower.contains("medicine") || lower.contains("dawai") -> {
-                speakNatural("Dawai dekhne ke liye camera khol rahi hoon.")
-                openCameraDirect()
+                speakNatural("Dawai ka naam aur details parhne ke liye camera khol rahi hoon.")
+                openCameraForReading()
             }
-            lower.contains("camera") || lower.contains("kaghaz") || lower.contains("parho") -> {
-                speakNatural("Camera khol rahi hoon.")
-                openCameraDirect()
+            lower.contains("camera") || lower.contains("kaghaz") || lower.contains("parho") || lower.contains("read") -> {
+                speakNatural("Camera se text parhne ke liye camera khol rahi hoon.")
+                openCameraForReading()
             }
             lower.contains("rasta") || lower.contains("raasta") || lower.contains("location") || lower.contains("jagah") || lower.contains("map") -> {
                 speakNatural("Jagah aur raaste ke liye location aur map khol rahi hoon.")
@@ -215,9 +234,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun openCameraDirect() {
+    private fun openCameraForReading() {
         try {
-            startActivity(Intent("android.media.action.IMAGE_CAPTURE"))
+            cameraPreviewLauncher.launch(Intent("android.media.action.IMAGE_CAPTURE"))
         } catch (_: Exception) {
             speakNatural("Camera kholne mein masla aaya.")
         }
