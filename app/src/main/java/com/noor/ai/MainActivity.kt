@@ -2,7 +2,9 @@ package com.noor.ai
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
@@ -72,15 +74,36 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
+        ensureFloatingOrbRunning()
 
         setContent {
             NoorOrbScreen(
                 isActive = isNoorActive,
                 statusMessage = statusText,
                 onActivateClick = {
+                    ensureFloatingOrbRunning()
                     activateNoorWithVolumePlus()
                 }
             )
+        }
+    }
+
+    private fun ensureFloatingOrbRunning() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            statusText = "Floating Gol Orb Ke Liye Overlay Permission On Karein"
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } catch (_: Exception) {
+            }
+            return
+        }
+        try {
+            startService(Intent(this, FloatingOrbService::class.java))
+        } catch (_: Exception) {
         }
     }
 
@@ -112,6 +135,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             val now = System.currentTimeMillis()
             if (now - lastVolumeUpTime <= 700L) {
                 lastVolumeUpTime = 0L
+                ensureFloatingOrbRunning()
                 activateNoorWithVolumePlus()
                 return true
             } else {
@@ -158,29 +182,44 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 applyLanguage("ur-PK")
                 speakNatural("Ji bilkul, ab main Urdu mein baat kar rahi hoon.")
             }
-            lower.contains("whatsapp") -> {
-                speakNatural("WhatsApp khol rahi hoon.")
-                openAppPackage("com.whatsapp")
+            lower.contains("quran") -> {
+                speakNatural("NOOR AI shuru ho rahi hai, Quran Pak ke liye camera khol rahi hoon.")
+                openCameraDirect()
             }
-            lower.contains("camera") || lower.contains("quran") || lower.contains("kaghaz") || lower.contains("medicine") || lower.contains("dawai") -> {
+            lower.contains("medicine") || lower.contains("dawai") -> {
+                speakNatural("Dawai dekhne ke liye camera khol rahi hoon.")
+                openCameraDirect()
+            }
+            lower.contains("camera") || lower.contains("kaghaz") || lower.contains("parho") -> {
                 speakNatural("Camera khol rahi hoon.")
-                try {
-                    startActivity(Intent("android.media.action.IMAGE_CAPTURE"))
-                } catch (_: Exception) {
-                    speakNatural("Camera kholne mein masla aaya.")
-                }
+                openCameraDirect()
             }
             lower.contains("rasta") || lower.contains("raasta") || lower.contains("location") || lower.contains("jagah") || lower.contains("map") -> {
-                speakNatural("Location aur raaste ke liye map khol rahi hoon.")
+                speakNatural("Jagah aur raaste ke liye location aur map khol rahi hoon.")
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=current+location")))
                 } catch (_: Exception) {
                     speakNatural("Map nahi khul saka.")
                 }
             }
+            lower.contains("whatsapp") -> {
+                speakNatural("WhatsApp khol rahi hoon.")
+                openAppPackage("com.whatsapp")
+            }
+            lower.contains("noor") || lower.contains("application") || lower.contains("app") -> {
+                speakNatural("NOOR AI tayyar hai, aap kya karna chahte hain?")
+            }
             else -> {
                 speakNatural("Aapne kaha: $command. Main tayyar hoon.")
             }
+        }
+    }
+
+    private fun openCameraDirect() {
+        try {
+            startActivity(Intent("android.media.action.IMAGE_CAPTURE"))
+        } catch (_: Exception) {
+            speakNatural("Camera kholne mein masla aaya.")
         }
     }
 
